@@ -5,7 +5,7 @@ import re
 _TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # "FAILED tests/test_a.py::test_b[x] - AssertionError: ..." (short test summary, pytest -rfE default)
-_SUMMARY = re.compile(r"^(FAILED|ERROR|RERUN)\s+(\S[^\s]*::.+?)(?:\s+-\s+(.*))?$")
+_SUMMARY = re.compile(r"^(FAILED|ERROR|RERUN)\s+(?:[^:\s]+\s+)*?(\S[^\s]*::.+?)(?:\s+-\s+(.*))?$")
 # "[gw2] [ 45%] FAILED tests/test_a.py::test_b"  (xdist progress)
 _XDIST = re.compile(r"^\[gw\d+\]\s+(?:\[\s*\d+%\]\s+)?(FAILED|ERROR|RERUN)\s+(\S+::\S+)")
 # "tests/test_a.py::test_b FAILED   [ 45%]"  (pytest -v)
@@ -19,6 +19,9 @@ _SECTION = re.compile(r"^=+ (FAILURES|ERRORS) =+$")
 _SECTION_END = re.compile(r"^=+ .* =+$")
 _HEADER = re.compile(r"^_{3,} (.+?) _{3,}$")
 _LOCATION = re.compile(r"^(\S+\.py):\d+: (?:in \S+|(\w[\w.]*))")   # "--tb=short" frames read "path:42: in test_x"
+# Any frame's location line. With the default long tracebacks, frames other than the last end in a bare
+# "path:42:", and the first frame is the test's own: the last ("lib.py:10: KeyError") is often a library.
+_FRAME = re.compile(r"^(\S+\.py):\d+:(?:\s|$)")
 _SESSION = re.compile(r"=+ test session starts =+|^collected \d+ items|^\d+ workers \[\d+ items\]")
 _FINAL = re.compile(r"=+ .*\b(passed|failed|error|errors|no tests ran)\b.* in [\d.]+s")
 
@@ -93,9 +96,13 @@ def parse_log(text):
             if _SECTION_END.match(line.strip()):
                 in_section = False
             else:
-                loc = _LOCATION.match(line.strip())
-                if loc and current and sections and sections[-1][2] is None:
-                    sections[-1][2], sections[-1][3] = loc.group(1), loc.group(2)
+                frame = _FRAME.match(line.strip())
+                if frame and current and sections:
+                    if sections[-1][2] is None:
+                        sections[-1][2] = frame.group(1)
+                    loc = _LOCATION.match(line.strip())
+                    if loc and loc.group(2):
+                        sections[-1][3] = loc.group(2)
                 continue
         pretty = _PRETTY.match(line.strip())
         if pretty and pretty.group(1) != "File":

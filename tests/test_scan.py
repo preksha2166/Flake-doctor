@@ -40,7 +40,7 @@ class FakeGitHub:
         self.requests -= 1
         return {"total_count": len(runs)}
 
-    def paginate(self, path, key, params=None, limit=None, cache=False, per_page=100):
+    def paginate(self, path, key, params=None, limit=None, cache=False, per_page=100, retry_5xx=True):
         self.requests += 1
         if path.endswith("/actions/workflows"):
             return [{"id": 7, "name": WF, "path": ".github/workflows/ci.yml"},
@@ -293,12 +293,12 @@ def test_retried_test_that_still_failed_is_not_flaky():
 def _failing_attempts(gh, all_attempts_works):
     real_paginate = gh.paginate
 
-    def paginate(path, key, params=None, limit=None, cache=False, per_page=100):
+    def paginate(path, key, params=None, limit=None, cache=False, per_page=100, retry_5xx=True):
         if "/runs/3/" in path:
             if path.endswith("/runs/3/jobs") and all_attempts_works:
                 return [dict(j, run_attempt=1) for j in gh.jobs[(3, 1)]]
             raise GitHubError("GitHub API 502 for https://api.github.com/...: Server Error")
-        return real_paginate(path, key, params, limit, cache)
+        return real_paginate(path, key, params, limit, cache, per_page, retry_5xx)
 
     gh.paginate = paginate
     return gh

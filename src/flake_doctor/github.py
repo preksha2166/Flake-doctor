@@ -108,7 +108,7 @@ class GitHub:
         digest = hashlib.sha256(key.encode()).hexdigest()
         return self.cache_dir / digest[:2] / digest
 
-    def _open(self, request, opener=None):
+    def _open(self, request, opener=None, retry_5xx=True):
         """Open a request, waiting out short rate-limit resets."""
         for attempt in range(5):
             self.requests += 1
@@ -128,7 +128,7 @@ class GitHub:
                     print("rate limited; waiting %ds" % wait, file=sys.stderr)
                     time.sleep(wait)
                     continue
-                if err.code >= 500 and attempt < 4:
+                if err.code >= 500 and attempt < 4 and retry_5xx:
                     time.sleep(2 ** attempt)
                     continue
                 body = err.read().decode(errors="replace")[:300]
@@ -148,14 +148,14 @@ class GitHub:
 
     # -- public ------------------------------------------------------------------------------
 
-    def get_json(self, path, params=None, cache=False):
+    def get_json(self, path, params=None, cache=False, retry_5xx=True):
         url = self._url(path, params)
         cached = self._cache_path("json:" + url) if cache else None
         if cached and cached.exists():
             return json.loads(cached.read_text(encoding="utf-8"))
         for attempt in range(3):
             try:
-                with self._open(urllib.request.Request(url, headers=self._headers())) as resp:
+                with self._open(urllib.request.Request(url, headers=self._headers()), retry_5xx=retry_5xx) as resp:
                     data = json.loads(resp.read())
                 break
             except (http.client.HTTPException, OSError) as err:
@@ -198,12 +198,12 @@ class GitHub:
             cached.write_text(text, encoding="utf-8")
         return text
 
-    def paginate(self, path, key, params=None, limit=None, cache=False, per_page=100):
+    def paginate(self, path, key, params=None, limit=None, cache=False, per_page=100, retry_5xx=True):
         params = dict(params or {}, per_page=per_page)
         page = 1
         items = []
         while True:
-            data = self.get_json(path, dict(params, page=page), cache=cache)
+            data = self.get_json(path, dict(params, page=page), cache=cache, retry_5xx=retry_5xx)
             batch = data[key] if key else data
             items.extend(batch)
             if len(batch) < per_page or (limit and len(items) >= limit):

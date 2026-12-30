@@ -97,10 +97,11 @@ def _jobs_of_attempt(gh, repo, run_id, attempt, quiet):
     all-attempts listing, usually still work. A run it can't serve at all is skipped, not fatal."""
     path = "/repos/%s/actions/runs/%d/attempts/%d/jobs" % (repo, run_id, attempt)
     every = "/repos/%s/actions/runs/%d/jobs" % (repo, run_id)
-    tries = ((path, {}, 100), (path, {}, 30), (every, {"filter": "all"}, 30))
-    for i, (p, params, per_page) in enumerate(tries):
+    # The first try doesn't retry a 5xx: a big run's 100-job page tends to fail every time, slowly.
+    tries = ((path, {}, 100, False), (path, {}, 30, True), (every, {"filter": "all"}, 30, True))
+    for i, (p, params, per_page, retry_5xx) in enumerate(tries):
         try:
-            jobs = gh.paginate(p, "jobs", params=params or None, cache=True, per_page=per_page)
+            jobs = gh.paginate(p, "jobs", params=params or None, cache=True, per_page=per_page, retry_5xx=retry_5xx)
         except GitHubError as err:
             if i == len(tries) - 1:
                 if not quiet:
