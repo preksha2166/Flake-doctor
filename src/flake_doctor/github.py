@@ -59,15 +59,23 @@ def decode_log(raw):
         return "\n".join(lines)
 
 
+def gh_cli_token():
+    """The gh CLI's current token, or None. gh rotates short-lived OAuth tokens, so ask again on a 401."""
+    if not shutil.which("gh"):
+        return None
+    proc = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+    return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
+
+
 def find_token():
     """GITHUB_TOKEN / GH_TOKEN, then `gh auth token`, then ~/.config/flake-doctor/token."""
     for var in ("GITHUB_TOKEN", "GH_TOKEN"):
         if os.environ.get(var):
             return os.environ[var].strip()
     if shutil.which("gh"):
-        proc = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
+        token = gh_cli_token()
+        if token:
+            return token
     path = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "flake-doctor" / "token"
     if path.is_file():
         return path.read_text().strip()
@@ -85,8 +93,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token=None, cache_dir=None, api=API, verbose=False):
+    def __init__(self, token=None, cache_dir=None, api=API, verbose=False, refresh_token=None):
         self.token = token
+        self.refresh_token = refresh_token   # callable returning a fresh token after a 401, or None
         self.api = api.rstrip("/")
         self.cache_dir = Path(cache_dir) if cache_dir else None
         self.verbose = verbose
@@ -117,6 +126,13 @@ class GitHub:
             except urllib.error.HTTPError as err:
                 if err.code in (301, 302, 303, 307, 308):
                     return err
+                if err.code == 401 and self.refresh_token and request.has_header("Authorization"):
+                    fresh = self.refresh_token()
+                    if fresh and fresh != self.token:
+                        # A long scan can outlive the token it started with (gh rotates them).
+                        self.token = fresh
+                        request.add_header("Authorization", "Bearer " + fresh)
+                        continue
                 remaining = err.headers.get("x-ratelimit-remaining")
                 if err.code in (403, 429) and (remaining == "0" or err.headers.get("retry-after")):
                     reset = int(err.headers.get("x-ratelimit-reset") or 0)

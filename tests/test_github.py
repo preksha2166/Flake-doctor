@@ -157,3 +157,30 @@ def test_huge_logs_keep_only_their_tail():
     assert raw.startswith(b"noise line")               # cut at a line boundary
     raw, truncated = read_tail(io.BytesIO(b"short\n"), limit=1000)
     assert raw == b"short\n" and not truncated
+
+
+def test_a_rotated_token_is_fetched_again_after_a_401():
+    seen = []
+
+    class Api(BaseHTTPRequestHandler):
+        def do_GET(self):
+            auth = self.headers.get("Authorization")
+            seen.append(auth)
+            body = b'{"ok": true}' if auth == "Bearer new" else b'{"message": "Bad credentials"}'
+            self.send_response(200 if auth == "Bearer new" else 401)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server, url = serve(Api)
+    try:
+        gh = GitHub(token="old", api=url, refresh_token=lambda: "new")
+        assert gh.get_json("/x") == {"ok": True}
+        assert seen == ["Bearer old", "Bearer new"] and gh.token == "new"
+        with pytest.raises(GitHubError, match="401"):
+            GitHub(token="old", api=url).get_json("/x")   # no refresher: the 401 is reported
+    finally:
+        server.shutdown()

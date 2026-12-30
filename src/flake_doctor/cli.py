@@ -26,7 +26,7 @@ def _repo_from_git():
 
 
 def scan_main(argv):
-    from .github import GitHub, GitHubError, default_cache_dir, find_token
+    from .github import GitHub, GitHubError, default_cache_dir, find_token, gh_cli_token
     from .report import to_json, to_markdown, to_text, upsert_issue
     from .scan import analyze, collect
 
@@ -64,7 +64,9 @@ def scan_main(argv):
     if not token:
         print("warning: no GitHub token found; job logs can't be read without one and the API allows only "
               "60 requests/hour. See `flake-doctor scan --help`.", file=sys.stderr)
-    gh = GitHub(token=token, cache_dir=None if args.no_cache else default_cache_dir())
+    from_env = any(os.environ.get(v) for v in ("GITHUB_TOKEN", "GH_TOKEN"))
+    gh = GitHub(token=token, cache_dir=None if args.no_cache else default_cache_dir(),
+                refresh_token=None if from_env else gh_cli_token)
     try:
         jobs, info = collect(gh, repo, days=args.days, workflow=args.workflow, branch=args.branch,
                              max_runs=args.max_runs, scan_passing=args.scan_passing, quiet=args.quiet,
