@@ -112,3 +112,48 @@ def test_decode_log_handles_cp1252_lines_in_utf8_logs():
     from flake_doctor.github import decode_log
     raw = "│ table ┃\n".encode("utf-8") + b"assert 0.015 == 0 \xb1 0.001\n"
     assert decode_log(raw) == "│ table ┃\nassert 0.015 == 0 ± 0.001\n"
+
+
+def test_cache_round_trips_non_ascii_logs(tmp_path):
+    # Cached logs must be read and written as UTF-8: Windows' default cp1252 can't encode a BOM or most
+    # non-Latin text, which used to crash the scan there.
+    gh = GitHub(token="t", cache_dir=tmp_path)
+    text = "\ufeffFAILED tests/a.py::t - assert '\u2713' == '\u2717' \u2014 \u65e5\u672c\u8a9e\n"
+    path = gh._cache_path("text:" + gh._url("/x"))
+    path.parent.mkdir(parents=True)
+    path.write_bytes(text.encode("utf-8"))
+    assert gh.get_text("/x", cache=True) == text
+
+
+def test_a_response_cut_off_mid_read_is_fetched_again(tmp_path):
+    calls = []
+
+    class Flaky(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append(self.path)
+            body = json.dumps({"things": [], "ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body) + (50 if len(calls) == 1 else 0)))
+            self.end_headers()
+            self.wfile.write(body)   # first time: promise more bytes than we send, then hang up
+
+        def log_message(self, *a):
+            pass
+
+    server, url = serve(Flaky)
+    try:
+        assert GitHub(token="t", api=url).get_json("/x") == {"things": [], "ok": True}
+        assert len(calls) == 2
+    finally:
+        server.shutdown()
+
+
+def test_huge_logs_keep_only_their_tail():
+    import io
+    from flake_doctor.github import read_tail
+    body = b"".join(b"noise line %d\n" % i for i in range(20000)) + b"FAILED tests/a.py::t - boom\n"
+    raw, truncated = read_tail(io.BytesIO(body), limit=1000, chunk=64)
+    assert truncated and raw.endswith(b"FAILED tests/a.py::t - boom\n") and len(raw) <= 1000
+    assert raw.startswith(b"noise line")               # cut at a line boundary
+    raw, truncated = read_tail(io.BytesIO(b"short\n"), limit=1000)
+    assert raw == b"short\n" and not truncated

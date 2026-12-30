@@ -92,6 +92,24 @@ def _list_runs(gh, repo, params, workflow, max_runs, start, end):
     return runs[:max_runs]
 
 
+def _jobs_of_attempt(gh, repo, run_id, attempt, quiet):
+    """One attempt's jobs. GitHub often 502s on a big run's jobs at 100 per page; smaller pages, or the
+    all-attempts listing, usually still work. A run it can't serve at all is skipped, not fatal."""
+    path = "/repos/%s/actions/runs/%d/attempts/%d/jobs" % (repo, run_id, attempt)
+    every = "/repos/%s/actions/runs/%d/jobs" % (repo, run_id)
+    tries = ((path, {}, 100), (path, {}, 30), (every, {"filter": "all"}, 30))
+    for i, (p, params, per_page) in enumerate(tries):
+        try:
+            jobs = gh.paginate(p, "jobs", params=params or None, cache=True, per_page=per_page)
+        except GitHubError as err:
+            if i == len(tries) - 1:
+                if not quiet:
+                    print("\nwarning: skipping run %d attempt %d: %s" % (run_id, attempt, err), file=sys.stderr)
+                return []
+            continue
+        return jobs if p == path else [j for j in jobs if (j.get("run_attempt") or 1) == attempt]
+
+
 def _prioritise_logs(candidates, passed_keys, max_logs, per_group=2):
     """Pick which job logs to read: proof of flakiness first, few matrix siblings per run, newest first."""
     def base(name):
@@ -128,8 +146,7 @@ def collect(gh, repo, days=30, workflow=None, branch=None, max_runs=5000, scan_p
     def jobs_for(run):
         out = []
         for attempt in range(1, (run.get("run_attempt") or 1) + 1):
-            raw_jobs = gh.paginate("/repos/%s/actions/runs/%d/attempts/%d/jobs" % (repo, run["id"], attempt),
-                                   "jobs", cache=True)
+            raw_jobs = _jobs_of_attempt(gh, repo, run["id"], attempt, quiet)
             for raw in raw_jobs:
                 raw.setdefault("run_attempt", attempt)
                 out.append(Job(raw, run))
@@ -175,6 +192,9 @@ def collect(gh, repo, days=30, workflow=None, branch=None, max_runs=5000, scan_p
         except GitHubError as err:
             if " 404 " in str(err) or " 410 " in str(err) or "403" in str(err):
                 job.log_missing = True  # expired (past retention) or not accessible
+                continue
+            if "GitHub API 5" in str(err) or "network error" in str(err) or "giving up" in str(err):
+                job.log_missing = True  # GitHub kept failing to serve this one log; skip it, not the scan
                 continue
             raise
         parsed = parse_log(log)

@@ -74,17 +74,17 @@ def scan_main(argv):
         render = {"text": to_text, "markdown": to_markdown, "json": to_json}[args.format]
         output = render(reports, info, extra, show_all=args.all)
         if args.output:
-            with open(args.output, "w") as f:
+            with open(args.output, "w", encoding="utf-8") as f:
                 f.write(output)
         else:
             sys.stdout.write(output)
         for path, extra_render in ((args.json_output, to_json), (args.markdown_output, to_markdown)):
             if path:
-                with open(path, "w") as f:
+                with open(path, "w", encoding="utf-8") as f:
                     f.write(extra_render(reports, info, extra, show_all=args.all))
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary_path:
-            with open(summary_path, "a") as f:
+            with open(summary_path, "a", encoding="utf-8") as f:
                 f.write(to_markdown(reports, info, extra, show_all=args.all))
         if args.issue:
             url = upsert_issue(gh, repo, to_markdown(reports, info, extra, show_all=args.all))

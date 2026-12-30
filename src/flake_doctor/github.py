@@ -1,6 +1,7 @@
 """Minimal GitHub REST client (stdlib only) with an on-disk cache for immutable data."""
 
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -18,6 +19,30 @@ USER_AGENT = "flake-doctor (+https://github.com/ChiragPatankar/flake-doctor)"
 
 class GitHubError(RuntimeError):
     pass
+
+
+MAX_LOG_BYTES = 64 * 1024 * 1024
+
+
+def read_tail(resp, limit=MAX_LOG_BYTES, chunk=1024 * 1024):
+    """Read a response but keep only its last `limit` bytes. A job that hangs can log gigabytes; pytest's
+    failure summary is at the end, and holding (and regex-scanning) the whole thing helps nobody."""
+    buf, size, truncated = [], 0, False
+    while True:
+        data = resp.read(chunk)
+        if not data:
+            break
+        buf.append(data)
+        size += len(data)
+        while size - len(buf[0]) >= limit:
+            size -= len(buf.pop(0))
+            truncated = True
+    raw = b"".join(buf)
+    if len(raw) > limit:
+        raw, truncated = raw[-limit:], True
+    if truncated:
+        raw = raw[raw.find(b"\n") + 1:]   # don't start mid-line
+    return raw, truncated
 
 
 def decode_log(raw):
@@ -127,12 +152,20 @@ class GitHub:
         url = self._url(path, params)
         cached = self._cache_path("json:" + url) if cache else None
         if cached and cached.exists():
-            return json.loads(cached.read_text())
-        with self._open(urllib.request.Request(url, headers=self._headers())) as resp:
-            data = json.load(resp)
+            return json.loads(cached.read_text(encoding="utf-8"))
+        for attempt in range(3):
+            try:
+                with self._open(urllib.request.Request(url, headers=self._headers())) as resp:
+                    data = json.loads(resp.read())
+                break
+            except (http.client.HTTPException, OSError) as err:
+                # The connection dropped mid-response (IncompleteRead, reset): ask again.
+                if attempt == 2:
+                    raise GitHubError("network error for %s: %r" % (url, err)) from None
+                time.sleep(2 ** attempt)
         if cached:
             cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_text(json.dumps(data))
+            cached.write_text(json.dumps(data), encoding="utf-8")
         return data
 
     def get_text(self, path, cache=False):
@@ -140,29 +173,40 @@ class GitHub:
         url = self._url(path)
         cached = self._cache_path("text:" + url) if cache else None
         if cached and cached.exists():
-            return cached.read_text(errors="replace")
-        resp = self._open(urllib.request.Request(url, headers=self._headers()), opener=self._no_redirect)
-        status = getattr(resp, "code", None) or getattr(resp, "status", 200)
-        if status in (301, 302, 303, 307, 308):
-            location = resp.headers["Location"]
-            same_host = urllib.parse.urlparse(location).netloc == urllib.parse.urlparse(self.api).netloc
-            resp = self._open(urllib.request.Request(location, headers=self._headers(auth=same_host)))
-        with resp:
-            text = decode_log(resp.read())
+            return cached.read_text(encoding="utf-8", errors="replace")
+        for attempt in range(3):
+            resp = self._open(urllib.request.Request(url, headers=self._headers()), opener=self._no_redirect)
+            status = getattr(resp, "code", None) or getattr(resp, "status", 200)
+            if status in (301, 302, 303, 307, 308):
+                location = resp.headers["Location"]
+                same_host = urllib.parse.urlparse(location).netloc == urllib.parse.urlparse(self.api).netloc
+                resp = self._open(urllib.request.Request(location, headers=self._headers(auth=same_host)))
+            try:
+                with resp:
+                    raw, truncated = read_tail(resp)
+                text = decode_log(raw)
+                if truncated:
+                    text = "[flake-doctor: log truncated to its last %d MB]\n" % (MAX_LOG_BYTES >> 20) + text
+                break
+            except (http.client.HTTPException, OSError) as err:
+                # The connection dropped mid-download (IncompleteRead, reset): fetch the log again.
+                if attempt == 2:
+                    raise GitHubError("network error for %s: %r" % (url, err)) from None
+                time.sleep(2 ** attempt)
         if cached:
             cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_text(text)
+            cached.write_text(text, encoding="utf-8")
         return text
 
-    def paginate(self, path, key, params=None, limit=None, cache=False):
-        params = dict(params or {}, per_page=100)
+    def paginate(self, path, key, params=None, limit=None, cache=False, per_page=100):
+        params = dict(params or {}, per_page=per_page)
         page = 1
         items = []
         while True:
             data = self.get_json(path, dict(params, page=page), cache=cache)
             batch = data[key] if key else data
             items.extend(batch)
-            if len(batch) < 100 or (limit and len(items) >= limit):
+            if len(batch) < per_page or (limit and len(items) >= limit):
                 return items[:limit] if limit else items
             page += 1
 
