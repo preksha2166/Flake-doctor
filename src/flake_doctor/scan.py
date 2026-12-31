@@ -4,7 +4,8 @@ Evidence used, strongest first:
   same-commit flip  a test failed in a job, and the same job passed on the same commit
                     (a re-run, or another run of the same workflow) -> the code didn't change,
                     the outcome did
-  rerun             pytest-rerunfailures had to retry the test (its RERUN lines in the log)
+  rerun             a retry plugin had to retry the test until it passed: pytest-rerunfailures (its
+                    RERUN lines) or gotestsum --rerun-fails (fewer failures than runs in its summary)
   spread            the test failed on 3+ commits across 2+ branches, which a real regression
                     on one branch rarely does (reported as "suspect", not proven)
 """
@@ -14,6 +15,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from .github import GitHubError
+from .golog import is_go_test
 from .logs import parse_log
 
 
@@ -23,7 +25,7 @@ def _ts(value):
 
 class Job:
     __slots__ = ("id", "run_id", "attempt", "workflow", "name", "sha", "branch", "event", "conclusion",
-                 "minutes", "url", "created_at", "failing", "reruns", "ran_pytest", "log_missing", "log_read")
+                 "minutes", "url", "created_at", "failing", "reruns", "ran_tests", "log_missing", "log_read")
 
     def __init__(self, raw, run):
         self.id = raw["id"]
@@ -41,7 +43,7 @@ class Job:
         self.created_at = raw.get("completed_at") or run.get("created_at") or ""
         self.failing = {}
         self.reruns = {}
-        self.ran_pytest = False
+        self.ran_tests = False
         self.log_missing = False
         self.log_read = False
 
@@ -202,7 +204,7 @@ def collect(gh, repo, days=30, workflow=None, branch=None, max_runs=5000, scan_p
         job.log_read = True
         job.failing = parsed.failing
         job.reruns = parsed.reruns
-        job.ran_pytest = parsed.ran_pytest
+        job.ran_tests = parsed.ran_tests
         if i % 20 == 19:
             _progress(".", quiet)
     _progress("\n", quiet)
@@ -272,7 +274,8 @@ class TestReport:
         if self.flips:
             parts.append("passed on the same commit after failing %dx" % len(self.flips))
         if self.reruns:
-            parts.append("retried by pytest-rerunfailures %dx" % self.reruns)
+            parts.append("retried by %s %dx" % (
+                "gotestsum --rerun-fails" if is_go_test(self.nodeid) else "pytest-rerunfailures", self.reruns))
         if not parts:
             parts.append("failed on %d commits across %d branches" % (len(self.shas), len(self.branches)))
             if self.workflow_pass_rate is not None:
@@ -353,7 +356,7 @@ def analyze(jobs, run_outcomes=None):
         if job.log_missing:
             missing_logs += 1
             continue
-        if not job.ran_pytest and not job.failing and not job.log_read:
+        if not job.ran_tests and not job.failing and not job.log_read:
             continue  # log skipped by the budget
         if not job.failing:
             infra["%s / %s" % (job.workflow, job.name)] += 1

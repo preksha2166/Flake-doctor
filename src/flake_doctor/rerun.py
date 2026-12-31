@@ -1,4 +1,4 @@
-"""Measure whether a pytest test is flaky, and in what way.
+"""Measure whether a pytest or Go test is flaky, and in what way.
 
 Runs the test many times in two ways:
   isolated  the test alone, each run in a fresh process (catches timing, randomness,
@@ -14,6 +14,10 @@ Usage:
   flake-doctor run tests/test_api.py::test_login --runs 50 --stress
   flake-doctor run tests/test_api.py::test_login --mode shuffle --scope tests/
   flake-doctor run tests/test_api.py::test_login --json before.json
+  flake-doctor run ./internal/cart::TestTotal --go-args=-race     # Go: package, then test name
+
+For Go, isolated runs are `go test -run '^TestTotal$'` and shuffled runs are `go test -shuffle=<seed>`
+over the test's package (each package is its own process, so only its own tests can interfere).
 """
 
 import argparse
@@ -26,6 +30,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .golog import is_go_test
 from .runner import CpuStress, PytestRunner, signature
 
 
@@ -84,7 +89,7 @@ def run_isolated(runner, target, runs, workers, timeout):
     if errors:
         sys.stderr.write("\n")
         raise SystemExit(
-            "flake-doctor: pytest did not run %s. Check the node id and rootdir.\n--- pytest output ---\n%s"
+            "flake-doctor: the test runner did not run %s. Check the test id and --root.\n--- output ---\n%s"
             % (target, errors[0]["output"])
         )
     return results
@@ -104,7 +109,7 @@ def run_shuffled(runner, target, scope, runs, timeout):
         if result is None:
             sys.stderr.write("\n")
             raise SystemExit(
-                "flake-doctor: %s was not run in the shuffled suite (scope: %s).\n--- pytest output ---\n%s"
+                "flake-doctor: %s was not run in the shuffled suite (scope: %s).\n--- output ---\n%s"
                 % (target, " ".join(args), report["output"])
             )
         order = report["order"]
@@ -178,7 +183,8 @@ def verdict(iso, shuf):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="flake-doctor run", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("test", help="pytest node id, e.g. tests/test_api.py::test_login")
+    parser.add_argument("test", help="pytest node id, e.g. tests/test_api.py::test_login, or a Go test as "
+                                     "package::TestName, e.g. ./internal/cart::TestTotal")
     parser.add_argument("--root", default=".", help="project root to run pytest from (default: .)")
     parser.add_argument("--python", help="interpreter with the project's deps (default: auto-detect .venv)")
     parser.add_argument("--mode", choices=["isolated", "shuffle", "both"], default="both")
@@ -187,18 +193,27 @@ def main(argv=None):
     parser.add_argument("--scope", nargs="+", help="paths to shuffle with the test (default: the test's directory)")
     parser.add_argument("--stress", action="store_true", help="load every CPU core during isolated runs, like a busy CI box")
     parser.add_argument("--workers", type=int, default=1, help="parallel isolated runs (faster, but may add contention)")
-    parser.add_argument("--timeout", type=int, default=300, help="seconds per pytest run (default 300)")
+    parser.add_argument("--timeout", type=int, default=300, help="seconds per test run (default 300)")
     parser.add_argument("--pytest-args", default="", help="extra args passed to pytest, as one string")
+    parser.add_argument("--go", help="go binary for Go tests (default: go on PATH)")
+    parser.add_argument("--go-args", default="", help="extra args passed to go test, as one string (e.g. -race)")
     parser.add_argument("--json", help="also write the full results to this JSON file")
     args = parser.parse_args(argv)
 
-    runner = PytestRunner(args.root, args.python, args.pytest_args.split())
     target = args.test
-    scope = args.scope or [str(Path(target.split("::", 1)[0]).parent) or "."]
+    go = is_go_test(target)
+    if go:
+        from .gorunner import GoRunner, split_id
+        runner = GoRunner(args.root, args.go, args.go_args.split())
+        scope = args.scope or [split_id(target)[0]]
+        print("flake-doctor: %s" % target)
+        print("go: %s" % runner.go)
+    else:
+        runner = PytestRunner(args.root, args.python, args.pytest_args.split())
+        scope = args.scope or [str(Path(target.split("::", 1)[0]).parent) or "."]
+        print("flake-doctor: %s" % target)
+        print("python: %s" % runner.python)
     started = time.time()
-
-    print("flake-doctor: %s" % target)
-    print("python: %s" % runner.python)
 
     iso = shuf = None
     iso_rows = shuf_rows = []
@@ -249,6 +264,9 @@ def main(argv=None):
             print("  failing seeds: %s" % ", ".join(map(str, s["failing_seeds"][:5])))
 
     name, explanation = verdict(iso, shuf)
+    if go:   # flake-doctor polluter drives pytest only; for Go the suspect list and a replayed seed do the job
+        explanation = explanation.replace("Confirm the culprit with `flake-doctor polluter` using a failing seed.",
+                                          "The suspects above are the tests to look at.")
     print("\nVerdict: %s\n  %s" % (name, explanation))
     worst = max((s["failure_rate"] for s in (iso, shuf) if s), default=0)
     needed = runs_for_confidence(worst) if 0 < worst < 1 else None
@@ -256,7 +274,10 @@ def main(argv=None):
         flag = "--runs" if iso and iso["failure_rate"] == worst else "--shuffle-runs"
         print("  To verify a fix with 95%% confidence it needs ~%d clean runs; use at least 3x that "
               "(e.g. %s %d) and run both modes again." % (needed, flag, max(30, needed * 3)))
-    if name == "ORDER-DEPENDENT" and shuf.get("failing_seeds"):
+    if name == "ORDER-DEPENDENT" and shuf.get("failing_seeds") and go:
+        print("  Next: replay a failing order with `go test -v -count=1 -shuffle=%d %s` and look at the tests "
+              "that ran before it." % (shuf["failing_seeds"][0], " ".join(scope)))
+    elif name == "ORDER-DEPENDENT" and shuf.get("failing_seeds"):
         print("  Next: flake-doctor polluter '%s' --seed %d --scope %s"
               % (target, shuf["failing_seeds"][0], " ".join(scope)))
     if iso and iso.get("sample_failure"):
@@ -266,7 +287,8 @@ def main(argv=None):
     print("\n(%.1fs)" % (time.time() - started))
 
     if args.json:
-        out = {"test": target, "python": runner.python, "isolated": iso, "shuffle": shuf,
+        out = {"test": target, ("go" if go else "python"): runner.go if go else runner.python,
+               "isolated": iso, "shuffle": shuf,
                "verdict": name, "runs_for_95pct_confidence": needed}
         Path(args.json).write_text(json.dumps(out, indent=2))
 

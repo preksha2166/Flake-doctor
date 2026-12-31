@@ -1,6 +1,8 @@
-"""Extract pytest results from a GitHub Actions job log."""
+"""Extract test results from a GitHub Actions job log: pytest here, go test in golog."""
 
 import re
+
+from .golog import looks_like_go, parse_go
 
 _TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -27,13 +29,13 @@ _FINAL = re.compile(r"=+ .*\b(passed|failed|error|errors|no tests ran)\b.* in [\
 
 
 class LogResult:
-    """What one job log says about pytest: failed/errored/rerun node ids and their messages."""
+    """What one job log says about its tests: failed/errored/rerun test ids and their messages."""
 
     def __init__(self):
         self.failed = {}     # nodeid -> first message
         self.errors = {}     # nodeid -> first message (setup/teardown/collection errors)
-        self.reruns = {}     # nodeid -> number of reruns (pytest-rerunfailures)
-        self.ran_pytest = False
+        self.reruns = {}     # nodeid -> number of reruns (pytest-rerunfailures, gotestsum --rerun-fails)
+        self.ran_tests = False
 
     @property
     def failing(self):
@@ -42,8 +44,8 @@ class LogResult:
         return merged
 
     def __repr__(self):
-        return "LogResult(failed=%r, errors=%r, reruns=%r, ran_pytest=%r)" % (
-            sorted(self.failed), sorted(self.errors), self.reruns, self.ran_pytest)
+        return "LogResult(failed=%r, errors=%r, reruns=%r, ran_tests=%r)" % (
+            sorted(self.failed), sorted(self.errors), self.reruns, self.ran_tests)
 
 
 def clean_line(line):
@@ -108,10 +110,10 @@ def parse_log(text):
         if pretty and pretty.group(1) != "File":
             func = pretty.group(2).replace(".", "::")
             _record(result, "FAILED", "%s::%s" % (pretty.group(1), func), pretty.group(3))
-            result.ran_pytest = True
+            result.ran_tests = True
             continue
         if _SESSION.search(line) or _FINAL.search(line):
-            result.ran_pytest = True
+            result.ran_tests = True
         stripped = line.strip()
         m = _SUMMARY.match(stripped)
         if m:
@@ -120,7 +122,7 @@ def parse_log(text):
                 summary_reruns[nodeid] = summary_reruns.get(nodeid, 0) + 1
             else:
                 _record(result, kind, nodeid, message)
-            result.ran_pytest = True
+            result.ran_tests = True
             continue
         m = _XDIST.match(stripped)
         if m:
@@ -130,7 +132,7 @@ def parse_log(text):
             if not m:
                 continue
             nodeid, kind = m.group(1), m.group(2)
-        result.ran_pytest = True
+        result.ran_tests = True
         if kind == "RERUN":
             progress_reruns[nodeid] = progress_reruns.get(nodeid, 0) + 1
         else:
@@ -141,7 +143,10 @@ def parse_log(text):
         for kind, name, path, exc in sections:
             if path:
                 _record(result, "FAILED" if kind == "failed" else "ERROR", "%s::%s" % (path, name), exc or "")
-                result.ran_pytest = True
+                result.ran_tests = True
     for nodeid in set(summary_reruns) | set(progress_reruns):
         result.reruns[nodeid] = max(summary_reruns.get(nodeid, 0), progress_reruns.get(nodeid, 0))
+    if looks_like_go(text):
+        # Go ids ("pkg::TestX") can't collide with pytest's ("file.py::test_x"), so a job running both keeps both.
+        parse_go((clean_line(raw) for raw in text.splitlines()), result)
     return result

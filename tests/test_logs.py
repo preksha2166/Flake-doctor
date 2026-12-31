@@ -28,7 +28,7 @@ ERROR tests/test_db.py::test_migrations - OperationalError: database is locked
 ##[error]Process completed with exit code 1.
 """)
     result = parse_log(log)
-    assert result.ran_pytest
+    assert result.ran_tests
     assert result.failed == {
         "tests/test_api.py::test_login": "AssertionError: assert 500 == 200",
         "tests/test_api.py::test_search[unicode]": "TimeoutError: timed out after 5s",
@@ -85,7 +85,7 @@ Found 1 error.
 ##[error]Process completed with exit code 1.
 """)
     result = parse_log(log)
-    assert not result.ran_pytest
+    assert not result.ran_tests
     assert result.failing == {}
 
 

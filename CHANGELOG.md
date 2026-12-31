@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Go support
+
+- `flake-doctor scan` finds flaky **Go** tests: it reads `go test` output (plain and `-v`), `go test -json`
+  events and gotestsum's summary in job logs. Tests are named `package::TestName/subtest`; only the innermost
+  failing subtest is kept, and panics, data races and `-timeout` show up as the message. A test that
+  `gotestsum --rerun-fails` retried into a pass counts as a rerun, like pytest-rerunfailures.
+- Scan reports give each Go flake a `go test -race -shuffle=on -count=100 -run ...` command to reproduce it.
+- `flake-doctor run ./pkg::TestX` reruns a Go test in isolation and in shuffled package order, and names the
+  test whose position flips the outcome. `--go` and `--go-args` (e.g. `--go-args=-race`).
+- `flake-doctor hints` checks `*_test.go` files and their package code for sleeps, unawaited goroutines,
+  `time.Now`, unseeded `math/rand`, map iteration order, `select`, fixed ports, `os.Setenv` and more.
+- `examples/go-flaky-zoo`: a Go module with one test per common cause of flakiness.
+
+### Fixes
+
+- Scans survive Windows (UTF-8 log cache), GitHub 502s on big runs' job lists, dropped connections, multi-GB
+  logs (only the last 64 MB is kept), and gh rotating its token during scans longer than an hour.
+- Test names are found in summary lines with a plugin prefix (`FAILED | MEM ... | tests/...`), and the
+  failure-section fallback names the test's file, not the deepest traceback frame.
+- `flake-doctor hints` reports paths with `/` on Windows too.
+
 ## 0.2.0 (2026-10-21)
 
 - `flake-doctor hints` finds **collection-time** values: clocks, randomness and process/environment reads

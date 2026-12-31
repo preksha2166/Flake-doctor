@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "flake-doctor"
 version = "0.2.0"
-description = "Find flaky pytest tests in your GitHub Actions history, then diagnose and fix them with evidence."
+description = "Find flaky pytest and Go tests in your GitHub Actions history, then diagnose and fix them with evidence."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "Chirag Patankar"}]
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["flaky tests", "pytest", "github actions", "ci", "testing", "test reliability"]
+keywords = ["flaky tests", "pytest", "go test", "golang", "gotestsum", "github actions", "ci", "testing", "test reliability"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",

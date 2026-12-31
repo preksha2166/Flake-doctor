@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
-![pytest](https://img.shields.io/badge/for-pytest%20%2B%20GitHub%20Actions-orange)
+![pytest and Go](https://img.shields.io/badge/for-pytest%20%2B%20Go%20%2B%20GitHub%20Actions-orange)
 
 <img src="docs/demo.svg" alt="flake-doctor scan finding 7 flaky tests in aiohttp's CI history" width="860">
 
@@ -28,7 +28,7 @@ Every team with CI has tests that fail for no reason. Someone clicks **Re-run**,
 test lives on to waste the next person's afternoon. Nobody keeps a list of which tests do this, but **your CI
 history already does**: every time a job *failed and then passed on the same commit*, a test flaked.
 
-flake-doctor reads that history, tells you which pytest tests are flaky and what they cost you, then helps you
+flake-doctor reads that history, tells you which pytest and Go tests are flaky and what they cost you, then helps you
 diagnose and fix each one with evidence instead of `sleep()` and retries.
 
 > [!TIP]
@@ -54,7 +54,7 @@ flake-doctor scan owner/repo                                       # or run it i
 | `--branch main` | only runs on one branch |
 | `--format markdown\|json`, `--output FILE` | report format and destination (`--json-output`/`--markdown-output` for extra copies) |
 | `--max-logs 400` | download budget; logs that can *prove* flakiness are read first |
-| `--scan-passing` | also read passing logs, to catch tests pytest-rerunfailures quietly retried |
+| `--scan-passing` | also read passing logs, to catch tests pytest-rerunfailures or `gotestsum --rerun-fails` quietly retried |
 | `--all` | also list failures that look real rather than flaky |
 | `--fail-on-flaky` | exit 1 if anything flaky is found (for CI gates) |
 
@@ -131,9 +131,9 @@ flowchart LR
 
 | Verdict | Evidence required |
 |---------|-------------------|
-| 🔴 **flaky** | the same job (workflow + job name + matrix) **passed on the same commit** after the test failed, or **pytest-rerunfailures** had to retry it |
+| 🔴 **flaky** | the same job (workflow + job name + matrix) **passed on the same commit** after the test failed, or a retry plugin (**pytest-rerunfailures**, **gotestsum --rerun-fails**) had to retry it |
 | 🟠 **suspect** | failed on **3+ commits across 2+ branches**, *and* the workflow passed at least half its runs around those failures |
-| ⚪ **hidden** | anything else: failures on one branch (probably a real bug), failures while CI was red everywhere (a breakage, e.g. a new dependency release), and failed jobs with no pytest failures at all |
+| ⚪ **hidden** | anything else: failures on one branch (probably a real bug), failures while CI was red everywhere (a breakage, e.g. a new dependency release), and failed jobs with no test failures at all |
 
 > [!NOTE]
 > That last rule matters. On fastapi, 4 tests failed on 20 commits across 12 branches, which looks flaky at first
@@ -150,6 +150,13 @@ flowchart LR
 | [aiohttp](https://github.com/aio-libs/aiohttp) | 4,180 <sub>(25 days)</sub> | 610 | **7** | keep-alive and read timeouts hitting connection resets, a WebSocket heartbeat test, a timing assertion |
 | [fastapi](https://github.com/fastapi/fastapi) | 3,119 | 257 | 0 | correctly *not* flagged: 6 tests failing on many branches were a dependency breakage and a red-CI period |
 | [pandas](https://github.com/pandas-dev/pandas) | 2,836 <sub>(7 days)</sub> | 500 | 0 | the jobs that passed on retry failed for infrastructure reasons (HTTP 500s, build errors) |
+
+And Go, 14 days (17 to 31 Dec 2026), `--max-logs 150`:
+
+| Project | Runs scanned | Failed jobs | Flaky tests | What they were |
+|---------|-------------:|------------:|------------:|----------------|
+| [grpc-go](https://github.com/grpc/grpc-go) | 777 | 111 | **5** | a data race (`ServerCallSendMsgTwice`), an off-by-a-few keepalive count, metrics arriving in a different order or not within 5 s, a cert-provider test |
+| [etcd](https://github.com/etcd-io/etcd) | 132 | 14 | 0 | correctly *not* flagged: every failed job was the TestGrid flakiness-measuring job, which runs no tests |
 
 <details>
 <summary><b>The pydantic bug: a test that only fails after midnight</b></summary>
@@ -183,7 +190,7 @@ to someone else's job, late at night.
 <br>
 
 Across these four projects, the large majority of failed jobs were lint, type checks, docs builds, bots and
-infrastructure. flake-doctor reports those separately ("failed jobs without pytest failures" and "jobs that
+infrastructure. flake-doctor reports those separately ("failed jobs without test failures" and "jobs that
 failed and then passed on the same commit") so they don't drown out the tests.
 
 A first 30-day scan of a busy repository takes a few minutes and about 1,000 API requests, mostly log
@@ -226,6 +233,33 @@ every later test (and, in production, for every later customer).
 > off plugins that hide or distort flakiness while measuring (pytest-randomly's ordering, rerunfailures, xdist,
 > pytest-cov), and never modify your files.
 
+### 🐹 Go tests
+
+The same commands work on Go. A Go test is named `package::TestName` (subtests: `TestName/case`), as in scan
+reports. Real output from [`examples/go-flaky-zoo`](examples/go-flaky-zoo):
+
+```console
+$ flake-doctor run ./shop::TestDefaultCurrency --root examples/go-flaky-zoo --runs 8
+
+Isolated runs: 0/8 failed (0%)
+
+Shuffled-suite runs: 11/20 failed (55%)
+  scope: ./shop
+   11x  shop_test.go:51: Price = "19.99 EUR", want "19.99 USD"
+  tests that change the outcome when they run before it:
+    +1.00  example.com/flakyzoo/shop::TestSwitchStoreToEuro  (failed 11/11 when before, 0/9 when after)
+  failing seeds: 262014, 212413, 337084, 73432, 485510
+
+Verdict: ORDER-DEPENDENT
+  Passes alone but fails in some suite orders: another test leaks state into it. The suspects above are the tests to look at.
+```
+
+| Command | What you get |
+|---------|--------------|
+| `flake-doctor run ./pkg::TestX` | isolated reruns (`go test -run '^TestX$'`) and shuffled-package reruns (`go test -shuffle=<seed>`), each a fresh process with caching off; `--go-args=-race` passes flags to `go test` |
+| `flake-doctor hints pkg/x_test.go::TestX` | sleeps, goroutines the test doesn't wait for, short deadlines, `time.Now`, unseeded `math/rand`, ranging over maps, `select`, fixed ports, real HTTP, `os.Setenv`/`os.Chdir` instead of `t.Setenv`/`t.Chdir`, package globals and fixed paths, in the test file and the package code beside it |
+| `flake-doctor scan` | reads `go test` (plain or `-v`), `go test -json` and gotestsum output in CI logs; each Go flake comes with a `go test -race -shuffle=on -count=100 -run ...` command to reproduce it |
+
 [`causes.md`](plugins/flake-doctor/skills/flake-doctor/references/causes.md) is a practical guide to each kind of
 flakiness, the right fix, and the "fixes" that only hide it.
 
@@ -255,10 +289,16 @@ locally in `~/.cache/flake-doctor`.
 <summary><b>Which test frameworks and CI systems are supported?</b></summary>
 <br>
 
-pytest on GitHub Actions. Test names come from pytest's `FAILED`/`ERROR` summary, xdist progress lines, `-v`
-output, pytest-pretty's failure table, or pytest's own failure sections, so it works whatever summary plugin you
-use. Retries are attributed to tests from `RERUN` lines (needs `-v` or `-rR`). The job-level report works
-for any language.
+pytest and Go, on GitHub Actions. pytest test names come from pytest's `FAILED`/`ERROR` summary, xdist progress
+lines, `-v` output, pytest-pretty's failure table, or pytest's own failure sections, so it works whatever summary
+plugin you use. Retries are attributed to tests from `RERUN` lines (needs `-v` or `-rR`).
+
+Go test names come from `go test` output (`--- FAIL` lines, plain or `-v`, attributed to the package by its
+`FAIL` line), `go test -json` events, or gotestsum's `=== Failed` summary. With `gotestsum --rerun-fails`, a
+test that failed fewer times than there were runs passed on a retry, which counts as a rerun. Only the innermost
+failing subtest is reported, and panics, data races and `-timeout` are named in the message.
+
+The job-level report works for any language.
 
 </details>
 
@@ -310,7 +350,8 @@ see by reading code. That's why `scan` is the core of this project.
 
 - [x] PyPI release and GitHub Marketplace listing
 - [ ] JUnit XML artifacts as an alternative to log parsing
-- [ ] Jest/Vitest and Go test output
+- [x] Go test output (`go test`, `go test -json`, gotestsum)
+- [ ] Jest/Vitest test output
 - [ ] GitLab CI
 - [ ] PR comments when a failure matches a known flaky test
 

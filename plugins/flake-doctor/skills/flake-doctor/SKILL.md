@@ -1,6 +1,6 @@
 ---
 name: flake-doctor
-description: Find, diagnose and fix flaky Python tests (pytest) with evidence. Ranks flaky tests from a repo's GitHub Actions history, measures how often a test fails by rerunning it in isolation and in shuffled suite orders, finds the test that pollutes another, pinpoints the root cause (timing, real clock, randomness, set/hash ordering, shared state, network, files/ports), fixes the cause rather than adding retries, and proves the fix with many clean reruns. Use this whenever a Python test is flaky, intermittent, nondeterministic, "sometimes fails", passes locally but fails on CI, passes alone but fails in the full suite (or the reverse), only passes on retry, or the user wants to stop rerunning CI to get green, even if they never say the word "flaky".
+description: Find, diagnose and fix flaky Python (pytest) and Go tests with evidence. Ranks flaky tests from a repo's GitHub Actions history, measures how often a test fails by rerunning it in isolation and in shuffled suite orders, finds the test that pollutes another, pinpoints the root cause (timing, real clock, randomness, set/hash ordering, shared state, network, files/ports), fixes the cause rather than adding retries, and proves the fix with many clean reruns. Use this whenever a Python or Go test is flaky, intermittent, nondeterministic, "sometimes fails", passes locally but fails on CI, passes alone but fails in the full suite (or the reverse), only passes on retry, or the user wants to stop rerunning CI to get green, even if they never say the word "flaky".
 ---
 
 # flake-doctor
@@ -27,6 +27,14 @@ Run the local commands from the project root; they auto-detect `.venv`/`venv`
 
 `references/causes.md` has fix patterns for each cause, plus the "fixes" that only
 hide flakiness. Read the relevant section before writing a fix.
+
+**Go tests** use the same workflow. Name a Go test `package::TestName` (subtests
+`TestName/case`), e.g. `flake-doctor run ./internal/cart::TestTotal --go-args=-race`.
+`run` uses `go test -run` for isolated runs and `go test -shuffle=<seed>` over the
+package for shuffled runs; `hints` takes `_test.go` files and also reads the package
+code beside them. `polluter` is pytest-only: for an ORDER-DEPENDENT Go test, the
+suspect list plus replaying a failing seed (`go test -v -count=1 -shuffle=<seed> ./pkg`)
+does the same job. Read `references/causes-go.md` for Go fix patterns.
 
 ## Workflow
 

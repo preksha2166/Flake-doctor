@@ -8,7 +8,7 @@ import sys
 from . import __version__
 
 COMMANDS = {
-    "scan": "find flaky tests in a repo's GitHub Actions history",
+    "scan": "find flaky tests (pytest, Go) in a repo's GitHub Actions history",
     "run": "rerun one test many times (alone and in shuffled suite order) and get a verdict",
     "polluter": "find the test that breaks another test when it runs first",
     "hints": "point at code patterns that commonly cause flakiness",
@@ -32,7 +32,7 @@ def scan_main(argv):
 
     parser = argparse.ArgumentParser(
         prog="flake-doctor scan",
-        description="Find flaky pytest tests in a repository's GitHub Actions history.",
+        description="Find flaky tests (pytest and go test) in a repository's GitHub Actions history.",
         epilog="Needs a GitHub token to read job logs: GITHUB_TOKEN or GH_TOKEN, `gh auth login`, "
                "or a token in ~/.config/flake-doctor/token. Read-only access to the repo is enough "
                "(fine-grained: Actions read; Issues write only for --issue).")
@@ -44,7 +44,8 @@ def scan_main(argv):
     parser.add_argument("--max-logs", type=int, default=400,
                         help="cap on job logs to download; logs that can prove flakiness are read first (default 400)")
     parser.add_argument("--scan-passing", action="store_true",
-                        help="also read logs of passing jobs, to catch tests that pytest-rerunfailures retried "
+                        help="also read logs of passing jobs, to catch tests that pytest-rerunfailures or gotestsum "
+                             "--rerun-fails retried "
                              "(more API requests)")
     parser.add_argument("--format", choices=["text", "markdown", "json"], default="text")
     parser.add_argument("--output", "-o", help="write the report to this file instead of stdout")
