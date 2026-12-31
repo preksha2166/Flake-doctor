@@ -12,6 +12,7 @@ flaky tests that haven't failed yet.
 
 Go test files (*_test.go) get Go-specific checks: sleeps, goroutines the
 test doesn't wait for, fixed ports, map iteration order, os.Setenv, ...
+and so do the package's other .go files, the code the tests call.
 
 Usage:
   flake-doctor hints tests/test_orders.py::test_checkout
@@ -28,7 +29,7 @@ import sys
 from pathlib import Path
 
 from .collection import collection_time_hints, is_test_path
-from .gohints import is_go_test_path, scan_go_file
+from .gohints import is_go_test_path, package_sources, scan_go_file
 
 # (category, regex, why)
 PATTERNS = [
@@ -212,6 +213,10 @@ def main(argv=None):
         report[key] = [h for h in hints if not only or h["category"] in only]
         if given and not args.no_follow and tree is not None:
             for dep in local_imports(tree, path, root):
+                if dep not in done:
+                    queue.append((dep, None, False))
+        if given and not args.no_follow and path.suffix == ".go":
+            for dep in package_sources(path):
                 if dep not in done:
                     queue.append((dep, None, False))
 

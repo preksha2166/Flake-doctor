@@ -19,7 +19,7 @@ GO_PATTERNS = [
      "yielding the scheduler doesn't guarantee another goroutine has run"),
     ("timing", r"\btime\.Since\(|\.Sub\(.*\)\s*[<>]",
      "asserting on how long something took depends on machine speed"),
-    ("clock", r"\btime\.Now\(\)",
+    ("clock", r"\btime\.Now\b",          # a call, or the clock kept as a func value
      "real clock: results change across second/day/month boundaries, DST and timezones; inject a clock"),
     ("clock", r"\btime\.Local\b|\btime\.LoadLocation\(",
      "timezone-dependent: CI often runs in UTC, laptops do not"),
@@ -59,6 +59,12 @@ _MAP_ORDER = ("ordering", "ranges over a map, whose iteration order is random in
 
 def is_go_test_path(path):
     return path.name.endswith("_test.go")
+
+
+def package_sources(test_path):
+    """The non-test .go files beside a test file: the package code its tests call, which is where
+    the clock, randomness or goroutine usually is."""
+    return sorted(p for p in test_path.parent.glob("*.go") if not is_go_test_path(p))
 
 
 def function_span(lines, name):

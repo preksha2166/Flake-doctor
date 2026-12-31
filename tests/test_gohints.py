@@ -76,11 +76,27 @@ def test_function_span():
 def test_hints_command_scans_go_test_files_in_a_folder(tmp_path, capsys):
     (tmp_path / "svc").mkdir()
     (tmp_path / "svc" / "server_test.go").write_text(SERVER_TEST)
-    (tmp_path / "svc" / "server.go").write_text("package svc\n\nfunc Wait() { time.Sleep(1) }\n")   # not a test
+    (tmp_path / "svc" / "server.go").write_text("package svc\n\nfunc Wait() { time.Sleep(1) }\n")
     (tmp_path / "vendor" / "lib").mkdir(parents=True)
     (tmp_path / "vendor" / "lib" / "lib_test.go").write_text("package lib\nfunc TestX() { time.Sleep(1) }\n")
     code = hints_main([".", "--root", str(tmp_path), "--json", "--only", "network", "--fail"])
     report = json.loads(capsys.readouterr().out)
     assert code == 1
-    assert list(report) == ["svc/server_test.go"]
+    assert list(report) == ["svc/server_test.go", "svc/server.go"]     # vendor/ skipped; package code followed
+    assert report["svc/server.go"] == []                                # its sleep is filtered out by --only
     assert [h["line"] for h in report["svc/server_test.go"]] == [16]
+
+
+def test_go_test_file_brings_in_its_package_sources(tmp_path, capsys):
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / "report.go").write_text("package shop\n\nimport \"time\"\n\nvar now = time.Now\n")
+    (tmp_path / "shop" / "report_test.go").write_text("package shop\n\nimport \"testing\"\n\nfunc TestR(t *testing.T) {}\n")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "other.go").write_text("package other\n\nimport \"time\"\n\nvar t0 = time.Now()\n")
+    hints_main(["shop/report_test.go", "--root", str(tmp_path), "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report == {"shop/report_test.go": [], "shop/report.go": [
+        {"line": 5, "category": "clock", "code": "var now = time.Now", "in_target": False,
+         "why": report["shop/report.go"][0]["why"]}]}
+    hints_main(["shop/report_test.go", "--root", str(tmp_path), "--json", "--no-follow"])
+    assert list(json.loads(capsys.readouterr().out)) == ["shop/report_test.go"]
