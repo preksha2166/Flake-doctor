@@ -166,3 +166,35 @@ E   ValueError: x
 ========================= 1 failed in 1.20s ==========================
 """)
     assert parse_log(log).failed == {"tests/test_cart.py::test_total": ""}
+
+
+def test_summary_lines_with_a_plugin_prefix():
+    # mlflow's CI prints memory and disk use between the verdict and the node id.
+    log = gha("""
+=========================== short test summary info ============================
+FAILED | MEM 1.6/15.6 GB | DISK 69.7/144.3 GB tests/models/test_cli.py::test_build_docker - RuntimeError: Failed to build
+FAILED | MEM 1.6/15.6 GB | DISK 69.7/144.3 GB tests/p.py::test_run[None--e URI=/tmp/x]
+========================= 2 failed in 1.20s ==========================
+""")
+    assert parse_log(log).failed == {"tests/models/test_cli.py::test_build_docker": "RuntimeError: Failed to build",
+                                     "tests/p.py::test_run[None--e URI=/tmp/x]": ""}
+
+
+def test_failure_sections_name_the_test_file_not_the_deepest_frame():
+    log = gha("""
+=================================== FAILURES ===================================
+______________________________ test_build_docker _______________________________
+
+    def test_build_docker():
+>       build("img")
+
+tests/models/test_cli.py:658: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+>       raise RuntimeError("Failed to build docker image")
+E       RuntimeError: Failed to build docker image
+
+tests/helper_functions.py:202: RuntimeError
+========================= 1 failed in 1.20s ==========================
+""")
+    assert parse_log(log).failed == {"tests/models/test_cli.py::test_build_docker": "RuntimeError"}

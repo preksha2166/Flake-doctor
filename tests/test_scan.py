@@ -40,7 +40,7 @@ class FakeGitHub:
         self.requests -= 1
         return {"total_count": len(runs)}
 
-    def paginate(self, path, key, params=None, limit=None, cache=False):
+    def paginate(self, path, key, params=None, limit=None, cache=False, per_page=100, retry_5xx=True):
         self.requests += 1
         if path.endswith("/actions/workflows"):
             return [{"id": 7, "name": WF, "path": ".github/workflows/ci.yml"},
@@ -288,3 +288,31 @@ def test_retried_test_that_still_failed_is_not_flaky():
     reports, _ = analyze([j])
     assert by_test(reports)["tests/test_a.py::test_x"].verdict == "failing"
     assert by_test(reports)["tests/test_a.py::test_x"].reruns == 0
+
+
+def _failing_attempts(gh, all_attempts_works):
+    real_paginate = gh.paginate
+
+    def paginate(path, key, params=None, limit=None, cache=False, per_page=100, retry_5xx=True):
+        if "/runs/3/" in path:
+            if path.endswith("/runs/3/jobs") and all_attempts_works:
+                return [dict(j, run_attempt=1) for j in gh.jobs[(3, 1)]]
+            raise GitHubError("GitHub API 502 for https://api.github.com/...: Server Error")
+        return real_paginate(path, key, params, limit, cache, per_page, retry_5xx)
+
+    gh.paginate = paginate
+    return gh
+
+
+def test_jobs_fall_back_to_the_all_attempts_listing_when_one_attempt_502s():
+    jobs, _ = collect(_failing_attempts(scenario(), True), REPO, quiet=True)
+    assert [j.id for j in jobs if j.run_id == 3] == [301]
+
+
+def test_a_run_or_log_github_keeps_failing_on_is_skipped_not_fatal():
+    gh = _failing_attempts(scenario(), False)
+    gh.logs[201] = GitHubError("GitHub API 500 for https://api.github.com/...: Server Error")
+    jobs, _ = collect(gh, REPO, quiet=True)
+    assert not any(j.run_id == 3 for j in jobs)
+    reports, _ = analyze(jobs)
+    assert by_test(reports)["tests/test_cache.py::test_expiry"].verdict == "flaky"

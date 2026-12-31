@@ -198,9 +198,9 @@ def main(argv=None):
         done.add(path)
         hints, tree = scan_file(path, func)
         try:
-            key = str(path.relative_to(root))
+            key = path.relative_to(root).as_posix()   # "/" on every OS, like pytest node ids
         except ValueError:
-            key = str(path)
+            key = path.as_posix()
         report[key] = [h for h in hints if not only or h["category"] in only]
         if given and not args.no_follow and tree is not None:
             for dep in local_imports(tree, path, root):
