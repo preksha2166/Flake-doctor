@@ -342,3 +342,7 @@ def test_go_project_same_commit_flip_and_gotestsum_retry():
     assert tests["flaky::TestSometimes"].verdict == "flaky"
     assert tests["flaky::TestSometimes"].reruns == 1
     assert tests["flaky::TestAlways"].verdict == "failing"
+    assert tests["flaky::TestSometimes"].evidence() == "retried by gotestsum --rerun-fails 1x"
+    md = to_markdown(reports, info, {})
+    assert "go test -race -shuffle=on -count=100 -run '^TestTotal$' example.com/shop/cart" in md
+    assert "flake-doctor run 'example.com" not in md
