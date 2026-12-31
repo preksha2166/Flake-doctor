@@ -1,4 +1,9 @@
 import json
+import shutil
+import subprocess
+import sys
+
+import pytest
 
 from flake_doctor.gorunner import GoRunner, parse_events, split_id
 
@@ -42,3 +47,38 @@ def test_commands():
     assert runner.command(["./zoo"], ["./zoo::TestPrice"], seed=7) == \
         ["go", "test", "-json", "-count=1", "-race", "-shuffle=7", "./zoo"]
 
+
+ZOO = """package zoo
+
+import "testing"
+
+var discount = 0
+
+func TestSetsDiscount(t *testing.T) { discount = 50 }
+
+func TestPrice(t *testing.T) {
+\tif discount != 0 {
+\t\tt.Errorf("price = %d, want 100", 100-discount)
+\t}
+}
+
+func TestA(t *testing.T) {}
+func TestB(t *testing.T) {}
+"""
+
+
+@pytest.mark.skipif(not shutil.which("go"), reason="needs a Go toolchain")
+def test_order_dependent_go_test_end_to_end(tmp_path):
+    (tmp_path / "go.mod").write_text("module example.com/shop\n\ngo 1.21\n")
+    (tmp_path / "zoo").mkdir()
+    (tmp_path / "zoo" / "zoo_test.go").write_text(ZOO)
+    out = tmp_path / "result.json"
+    proc = subprocess.run([sys.executable, "-m", "flake_doctor", "run", "./zoo::TestPrice", "--root", str(tmp_path),
+                           "--runs", "3", "--shuffle-runs", "16", "--json", str(out)],
+                          capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    result = json.loads(out.read_text())
+    assert result["isolated"]["failed"] == 0
+    if result["shuffle"]["failed"]:     # 16 random orders put TestSetsDiscount first with near certainty
+        assert result["verdict"] == "ORDER-DEPENDENT"
+        assert result["shuffle"]["suspects"][0]["test"] == "example.com/shop/zoo::TestSetsDiscount"
