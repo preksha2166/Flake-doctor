@@ -316,3 +316,29 @@ def test_a_run_or_log_github_keeps_failing_on_is_skipped_not_fatal():
     assert not any(j.run_id == 3 for j in jobs)
     reports, _ = analyze(jobs)
     assert by_test(reports)["tests/test_cache.py::test_expiry"].verdict == "flaky"
+
+
+def test_go_project_same_commit_flip_and_gotestsum_retry():
+    # A Go repo: a job fails on TestTotal and passes when re-run on the same commit (flaky); another
+    # job passed only because gotestsum --rerun-fails retried TestSometimes (flaky); TestAlways failed
+    # on one commit only (a real failure).
+    runs = [run(1, "sha-a", "main", "success", attempt=2), run(2, "sha-b", "feat", "failure")]
+    jobs = {(1, 1): [job(101, "go test", "failure", "sha-a")],
+            (1, 2): [job(102, "go test", "success", "sha-a")],
+            (2, 1): [job(201, "go test", "failure", "sha-b")]}
+    logs = {
+        101: "=== RUN   TestTotal\n    cart_test.go:9: total = 9, want 10\n--- FAIL: TestTotal (0.00s)\n"
+             "FAIL\texample.com/shop/cart\t0.2s\nok  \texample.com/shop/tax\t0.1s\n",
+        201: "=== Failed\n=== FAIL: flaky TestSometimes (0.00s)\n    flaky_test.go:13: first attempt fails\n\n"
+             "=== FAIL: flaky TestAlways (0.00s)\n    flaky_test.go:18: always fails\n\n"
+             "=== FAIL: flaky TestAlways (re-run 1) (0.00s)\n    flaky_test.go:18: always fails\n\n"
+             "DONE 2 runs, 5 tests, 3 failures in 6.4s\n",
+    }
+    found, info = collect(FakeGitHub(runs, jobs, logs), REPO, quiet=True)
+    reports, _ = analyze(found, info["_run_outcomes"])
+    tests = by_test(reports)
+    assert tests["example.com/shop/cart::TestTotal"].verdict == "flaky"
+    assert tests["example.com/shop/cart::TestTotal"].messages == ["cart_test.go:9: total = 9, want 10"]
+    assert tests["flaky::TestSometimes"].verdict == "flaky"
+    assert tests["flaky::TestSometimes"].reruns == 1
+    assert tests["flaky::TestAlways"].verdict == "failing"

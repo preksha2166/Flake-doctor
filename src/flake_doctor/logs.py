@@ -1,6 +1,8 @@
-"""Extract pytest results from a GitHub Actions job log."""
+"""Extract test results from a GitHub Actions job log: pytest here, go test in golog."""
 
 import re
+
+from .golog import looks_like_go, parse_go
 
 _TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -32,7 +34,7 @@ class LogResult:
     def __init__(self):
         self.failed = {}     # nodeid -> first message
         self.errors = {}     # nodeid -> first message (setup/teardown/collection errors)
-        self.reruns = {}     # nodeid -> number of reruns (pytest-rerunfailures)
+        self.reruns = {}     # nodeid -> number of reruns (pytest-rerunfailures, gotestsum --rerun-fails)
         self.ran_tests = False
 
     @property
@@ -144,4 +146,7 @@ def parse_log(text):
                 result.ran_tests = True
     for nodeid in set(summary_reruns) | set(progress_reruns):
         result.reruns[nodeid] = max(summary_reruns.get(nodeid, 0), progress_reruns.get(nodeid, 0))
+    if looks_like_go(text):
+        # Go ids ("pkg::TestX") can't collide with pytest's ("file.py::test_x"), so a job running both keeps both.
+        parse_go((clean_line(raw) for raw in text.splitlines()), result)
     return result
