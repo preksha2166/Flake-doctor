@@ -27,12 +27,15 @@ src/flake_doctor/
   cli.py          argument parsing, wiring, exit codes
   github.py       stdlib-only GitHub REST client: pagination, rate limits, on-disk cache, safe redirects
   scan.py         collect(): runs -> jobs -> logs;  analyze(): evidence -> verdicts
-  logs.py         pytest results from a raw job log
+  logs.py         pytest results from a raw job log (and go test results, via golog.py)
+  golog.py        go test / go test -json / gotestsum results from a raw job log
   report.py       text / Markdown / JSON renderers, issue upsert
   rerun.py        `run`: isolated and shuffled reruns, verdicts, suspect correlation
   polluter.py     `polluter`: bisection to the test that leaks state
   hints.py        `hints`: static scan for flakiness patterns (regex + AST)
   runner.py       runs pytest in a subprocess with flakiness-hiding plugins switched off
+  gorunner.py     runs go test -json in a subprocess, same interface as runner.py
+  gohints.py      `hints` patterns for Go test files and their package code
   _flake_doctor_plugin.py   tiny pytest plugin that reorders tests and reports outcomes as JSON
 ```
 
@@ -97,8 +100,25 @@ Sources, strongest first:
 Lines are stripped of the GitHub timestamp prefix and ANSI colours. Windows runners sometimes emit cp1252
 lines inside a UTF-8 log (`±` became `�`), so lines that aren't valid UTF-8 are decoded as cp1252.
 
-A failed job with no pytest failures (lint, docs, setup, infra) is reported separately, never dropped
+A failed job with no test failures (lint, docs, setup, infra) is reported separately, never dropped
 silently.
+
+### 4b. Parsing go test output (`golog.py`)
+
+Runs only when a log contains a Go marker (`--- FAIL:`, `=== RUN`, `"Action":`, a gotestsum `DONE` line...),
+a substring check that keeps pytest-only logs on the fast path. Go ids (`pkg::TestX`) can't collide with
+pytest's (`file.py::test_x`), so a job running both keeps both.
+
+| Source | Example | Notes |
+|--------|---------|-------|
+| `go test`, plain or `-v` | `--- FAIL: TestTable/usd_case (0.00s)` | the package comes from the `FAIL<tab>pkg<tab>0.2s` line that closes its block: one package's output is never interleaved with another's |
+| `go test -json` | `{"Action":"fail","Package":"pkg","Test":"TestX"}` | packages interleave here, so each event's own `Package` is used |
+| gotestsum summary | `=== FAIL: cart TestX (re-run 1) (0.00s)` | authoritative when present (it also prints the plain output). `DONE 3 runs, ...` counts the runs: a test that failed fewer times than that passed on a `--rerun-fails` retry, which counts as a rerun |
+| timeout panic | `panic: test timed out after 10m0s` / `running tests:` / `TestSlow (10m0s)` | the still-running tests are blamed; before go 1.20 the list isn't printed and the job counts as infrastructure |
+
+Go fails every parent of a failed subtest, so only the innermost failing subtest is kept. The message is the
+last `file.go:N:` line before the failure (`t.Log` output comes before the `t.Fatal` that ends a test), testify's
+`Error:` line, or a panic or data race, which always win. A package that didn't build has no test to blame.
 
 ### 5. Verdicts (`analyze`)
 
@@ -205,6 +225,19 @@ the regexes can't do: module-level mutable containers, and attribute assignments
 into project code, because the cause is often in the code under test (the warehouse clock bug was in
 `shop/reports.py`, not the test). Hints are leads, not verdicts.
 
+For Go (`gohints.py`) the list is different, because the race detector already catches unsynchronised memory
+access: sleeps, goroutines the test doesn't wait for, short `time.After`/context deadlines, `time.Now`, unseeded
+`math/rand`, `select`, fixed ports, real HTTP, `os.Setenv`/`os.Chdir` instead of the `t.` versions, package
+globals, `t.Parallel` and fixed paths. Ranging over a variable the file declares as a map is flagged, since Go
+randomises map order. The Go version of "follow the imports" is the non-test `.go` files beside the test file.
+
+### Go reruns (`gorunner.py`)
+
+`flake-doctor run pkg::TestX` uses the same isolated and shuffled modes, verdicts and suspect correlation as
+for pytest. Isolated runs are `go test -json -count=1 -run '^TestX$' pkg`; shuffled runs are
+`go test -json -count=1 -shuffle=<seed> pkg`. Each package is its own process in Go, so the shuffle scope is
+the test's package: only its own tests can leak state into it. `-count=1` keeps the test cache out of it.
+
 ## Design constraints
 
 - **No runtime dependencies.** It runs in CI images, in other people's virtualenvs, and via `uvx` without
@@ -216,8 +249,11 @@ into project code, because the cause is often in the code under test (the wareho
 
 ## Known limits
 
-- pytest on GitHub Actions only. JUnit XML artifacts, other test runners and other CI systems are on the
-  roadmap.
+- pytest and Go on GitHub Actions only. JUnit XML artifacts, other test runners and other CI systems are on
+  the roadmap.
+- gotestsum prints package names relative to the module (`cart`), plain `go test` prints import paths
+  (`example.com/shop/cart`), so the same Go test can appear under two ids if workflows use both.
+- `polluter` is pytest-only; for an order-dependent Go test, replay a failing `-shuffle` seed.
 - Projects that never re-run produce fewer same-commit flips (push and PR runs of the same commit still count).
 - Logs expire after 90 days by default.
 - `RERUN` attribution needs `-v` or `-rR`; with plain `-q`, rerunfailures only prints `R`.
