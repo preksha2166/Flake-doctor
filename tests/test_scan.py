@@ -284,7 +284,7 @@ def test_retried_test_that_still_failed_is_not_flaky():
                        "tests/test_a.py::test_x FAILED [ 50%]\n"
                        + summary("FAILED tests/test_a.py::test_x - assert 1 == 2"))
     j = Job(job(1, "test", "failure", "sha-x"), run(1, "sha-x", "feat", "failure"))
-    j.failing, j.reruns, j.ran_pytest, j.log_read = parsed.failing, parsed.reruns, True, True
+    j.failing, j.reruns, j.ran_tests, j.log_read = parsed.failing, parsed.reruns, True, True
     reports, _ = analyze([j])
     assert by_test(reports)["tests/test_a.py::test_x"].verdict == "failing"
     assert by_test(reports)["tests/test_a.py::test_x"].reruns == 0

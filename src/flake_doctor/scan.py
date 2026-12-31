@@ -23,7 +23,7 @@ def _ts(value):
 
 class Job:
     __slots__ = ("id", "run_id", "attempt", "workflow", "name", "sha", "branch", "event", "conclusion",
-                 "minutes", "url", "created_at", "failing", "reruns", "ran_pytest", "log_missing", "log_read")
+                 "minutes", "url", "created_at", "failing", "reruns", "ran_tests", "log_missing", "log_read")
 
     def __init__(self, raw, run):
         self.id = raw["id"]
@@ -41,7 +41,7 @@ class Job:
         self.created_at = raw.get("completed_at") or run.get("created_at") or ""
         self.failing = {}
         self.reruns = {}
-        self.ran_pytest = False
+        self.ran_tests = False
         self.log_missing = False
         self.log_read = False
 
@@ -202,7 +202,7 @@ def collect(gh, repo, days=30, workflow=None, branch=None, max_runs=5000, scan_p
         job.log_read = True
         job.failing = parsed.failing
         job.reruns = parsed.reruns
-        job.ran_pytest = parsed.ran_pytest
+        job.ran_tests = parsed.ran_tests
         if i % 20 == 19:
             _progress(".", quiet)
     _progress("\n", quiet)
@@ -353,7 +353,7 @@ def analyze(jobs, run_outcomes=None):
         if job.log_missing:
             missing_logs += 1
             continue
-        if not job.ran_pytest and not job.failing and not job.log_read:
+        if not job.ran_tests and not job.failing and not job.log_read:
             continue  # log skipped by the budget
         if not job.failing:
             infra["%s / %s" % (job.workflow, job.name)] += 1
