@@ -151,6 +151,13 @@ flowchart LR
 | [fastapi](https://github.com/fastapi/fastapi) | 3,119 | 257 | 0 | correctly *not* flagged: 6 tests failing on many branches were a dependency breakage and a red-CI period |
 | [pandas](https://github.com/pandas-dev/pandas) | 2,836 <sub>(7 days)</sub> | 500 | 0 | the jobs that passed on retry failed for infrastructure reasons (HTTP 500s, build errors) |
 
+And Go, 14 days (17 to 31 Dec 2026), `--max-logs 150`:
+
+| Project | Runs scanned | Failed jobs | Flaky tests | What they were |
+|---------|-------------:|------------:|------------:|----------------|
+| [grpc-go](https://github.com/grpc/grpc-go) | 777 | 111 | **5** | a data race (`ServerCallSendMsgTwice`), an off-by-a-few keepalive count, metrics arriving in a different order or not within 5 s, a cert-provider test |
+| [etcd](https://github.com/etcd-io/etcd) | 132 | 14 | 0 | correctly *not* flagged: every failed job was the TestGrid flakiness-measuring job, which runs no tests |
+
 <details>
 <summary><b>The pydantic bug: a test that only fails after midnight</b></summary>
 <br>
