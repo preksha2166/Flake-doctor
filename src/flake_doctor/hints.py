@@ -10,10 +10,14 @@ parametrize, fixture params, defaults, module level), which is how a test ends u
 failing only when CI crosses midnight. It needs no CI history, so it also finds
 flaky tests that haven't failed yet.
 
+Go test files (*_test.go) get Go-specific checks: sleeps, goroutines the
+test doesn't wait for, fixed ports, map iteration order, os.Setenv, ...
+
 Usage:
   flake-doctor hints tests/test_orders.py::test_checkout
   flake-doctor hints tests/test_orders.py src/orders/service.py --no-follow
   flake-doctor hints tests/ --only collection-time --fail     # e.g. in CI or pre-commit
+  flake-doctor hints internal/cart/cart_test.go::TestTotal    # Go
 """
 
 import argparse
@@ -24,6 +28,7 @@ import sys
 from pathlib import Path
 
 from .collection import collection_time_hints, is_test_path
+from .gohints import is_go_test_path, scan_go_file
 
 # (category, regex, why)
 PATTERNS = [
@@ -180,9 +185,9 @@ def main(argv=None):
         func = func.split("::")[-1].split("[")[0] if func else None
         path = Path(file_part) if Path(file_part).is_absolute() else root / file_part
         if path.is_dir():
-            skip = {".venv", "venv", ".git", "node_modules", ".tox", ".nox", "site-packages"}
-            for found in sorted(path.rglob("*.py")):
-                if is_test_path(found) and not skip.intersection(found.parts):
+            skip = {".venv", "venv", ".git", "node_modules", ".tox", ".nox", "site-packages", "vendor", "testdata"}
+            for found in sorted(list(path.rglob("*.py")) + list(path.rglob("*_test.go"))):
+                if (is_test_path(found) or is_go_test_path(found)) and not skip.intersection(found.parts):
                     queue.append((found, None, True))
         else:
             queue.append((path, func, True))
@@ -196,7 +201,10 @@ def main(argv=None):
                 print("skip (not found): %s" % path, file=sys.stderr)
             continue
         done.add(path)
-        hints, tree = scan_file(path, func)
+        if path.suffix == ".go":
+            hints, tree = scan_go_file(path, func), None   # Go imports aren't followed
+        else:
+            hints, tree = scan_file(path, func)
         try:
             key = path.relative_to(root).as_posix()   # "/" on every OS, like pytest node ids
         except ValueError:

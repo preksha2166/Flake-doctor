@@ -1,4 +1,7 @@
+import json
+
 from flake_doctor.gohints import function_span, scan_go_file
+from flake_doctor.hints import main as hints_main
 
 SERVER_TEST = """\
 package svc
@@ -69,3 +72,15 @@ def test_function_span():
     assert function_span(lines, "TestServer") == (14, 24)
     assert function_span(lines, "TestMissing") is None
 
+
+def test_hints_command_scans_go_test_files_in_a_folder(tmp_path, capsys):
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / "server_test.go").write_text(SERVER_TEST)
+    (tmp_path / "svc" / "server.go").write_text("package svc\n\nfunc Wait() { time.Sleep(1) }\n")   # not a test
+    (tmp_path / "vendor" / "lib").mkdir(parents=True)
+    (tmp_path / "vendor" / "lib" / "lib_test.go").write_text("package lib\nfunc TestX() { time.Sleep(1) }\n")
+    code = hints_main([".", "--root", str(tmp_path), "--json", "--only", "network", "--fail"])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert list(report) == ["svc/server_test.go"]
+    assert [h["line"] for h in report["svc/server_test.go"]] == [16]
