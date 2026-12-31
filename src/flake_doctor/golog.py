@@ -29,6 +29,8 @@ _TIMEOUT = re.compile(r"^panic: (test timed out after \S+)$")
 # after a timeout panic, go 1.20+ lists the tests still running: "		TestSlow (10m0s)"
 _STILL_RUNNING = re.compile(r"^((?:Test|Example|Fuzz)\S*) \([^)]*\)$")
 _RACE = "WARNING: DATA RACE"
+# a log line printed through t.Log: "INFO server.go:887 ...", "[WARN] ...", glog's "I1230 10:00:00.1 ..."
+_LOG_LEVEL = re.compile(r"^\[?(INFO|WARNING|WARN|DEBUG|TRACE|NOTICE)\b|^[IWD]\d{4} \d\d:\d\d")
 # gotestsum's summary: "=== FAIL: cart TestTable/usd_case (re-run 1) (0.00s)"
 _GOTESTSUM_FAIL = re.compile(r"^=== FAIL: (\S+) (\S+?)(?: \(re-run \d+\))? \((?:[\d.]+s|unknown)\)$")
 # "DONE 3 runs, 5 tests, 4 failures in 6.4s" or, without reruns, "DONE 11 tests, 7 failures in 1.7s"
@@ -71,6 +73,10 @@ class _Plain:
         self.owner = None      # (package, name) the next message line belongs to
         self.timeout = None    # "test timed out after 10m0s", while reading the list of running tests
         self.testify = False   # an empty "x_test.go:12:" line: the message is on testify's "Error:" line
+        # Without -v, a test's output follows its "--- FAIL" line, indented one level (4 spaces) deeper
+        # than that line, and a parent's output follows its subtests' blocks: indentation says whose it is.
+        self.headers = {}      # indent of a "--- FAIL/PASS/SKIP" line -> (package, name), or None if it passed
+        self.by_header = False # output is being attributed by indentation (no -v "=== RUN" lines)
         self.ran_tests = False
 
     def fail(self, package, name):
@@ -79,13 +85,13 @@ class _Plain:
             self.failed[key] = self.early.pop(key, None) or ""
         return key
 
-    def note(self, text):
-        """Remember a message for the owner. t.Log lines come before the t.Fatal that ends a test, so a
-        later message replaces an earlier one, except that a panic, timeout or race is kept."""
+    def note(self, text, rank=None):
+        """Remember a message for the owner if it's at least as telling as the one it has (see _rank).
+        Among equals the later one wins: t.Log lines come before the t.Fatal that ends a test."""
         if self.owner is None or not text:
             return
         store = self.failed if self.owner in self.failed else self.early
-        if not _sticky(store.get(self.owner)):
+        if (_rank(text) if rank is None else rank) >= _rank(store.get(self.owner)):
             store[self.owner] = text.strip()[:300]
 
     def line(self, line, package=None):
@@ -104,12 +110,18 @@ class _Plain:
         if m:
             self.ran_tests = True
             self.owner, self.testify = (package, m.group(2)), False
+            self.headers, self.by_header = {}, False
             return
         m = _RESULT.match(stripped)
         if m:
             self.ran_tests = True
-            if m.group(1) == "FAIL":
-                self.owner, self.testify = self.fail(package, m.group(2)), False
+            key = self.fail(package, m.group(2)) if m.group(1) == "FAIL" else None
+            indent = _indent(line)
+            self.headers = {i: k for i, k in self.headers.items() if i < indent}
+            self.headers[indent] = key
+            self.by_header = True
+            if key is not None:
+                self.owner, self.testify = key, False
             return
         if package is None:
             m = _PACKAGE.match(stripped)
@@ -131,8 +143,15 @@ class _Plain:
             return
         m = _MESSAGE.match(line)
         if m:
-            if m.group(2) and m.group(2).strip():
-                self.note("%s: %s" % (m.group(1), m.group(2).strip()))
+            if self.by_header and _indent(line) - 4 in self.headers:
+                owner = self.headers[_indent(line) - 4]
+                if owner != self.owner:
+                    self.owner, self.testify = owner, False
+            text = (m.group(2) or "").strip()
+            if text.startswith("race detected during execution of test"):
+                self.note("data race detected")
+            elif text:
+                self.note("%s: %s" % (m.group(1), text))
             else:
                 self.testify = True
             return
@@ -140,7 +159,7 @@ class _Plain:
             m = _TESTIFY.match(line)
             if m:
                 self.testify = False
-                self.note(m.group(1))
+                self.note(m.group(1), rank=2)   # testify's assertion, made from a test file
 
     def close_package(self, package):
         """A package's result line ends its block: the failures held so far are that package's."""
@@ -152,6 +171,7 @@ class _Plain:
                 self.failed.setdefault(key, message)   # "ok" can't follow a failure; keep it unattributed
         self.early.clear()
         self.owner = None
+        self.headers, self.by_header = {}, False
 
     def event(self, ev):
         """One go test -json event. Packages run in parallel, so events of different packages interleave."""
@@ -198,15 +218,18 @@ class _Gotestsum:
             return False
         entry = self.entries[self.current]
         text = ""
+        rank = None
         m = _MESSAGE.match(line)
         if m:
             text = "%s: %s" % (m.group(1), m.group(2).strip()) if m.group(2) and m.group(2).strip() else ""
+            if text and m.group(2).strip().startswith("race detected during execution of test"):
+                text = "data race detected"
             self.testify = not text
         elif self.testify and _TESTIFY.match(line):
-            text, self.testify = _TESTIFY.match(line).group(1), False
+            text, self.testify, rank = _TESTIFY.match(line).group(1), False, 2
         elif _PANIC.match(stripped):
             text = "panic: " + _PANIC.match(stripped).group(1)
-        if text and not _sticky(entry[1]):
+        if text and (_rank(text) if rank is None else rank) >= _rank(entry[1]):
             entry[1] = text[:300]
         return True
 
@@ -222,9 +245,23 @@ class _Gotestsum:
         return failing, reruns
 
 
-def _sticky(message):
-    """Messages that say why a test died outright: nothing printed afterwards explains it better."""
-    return bool(message) and message.startswith(("panic: ", "test timed out", "data race"))
+def _indent(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def _rank(message):
+    """How well a message explains a failure. 3: the test died (panic, timeout, race), nothing printed
+    afterwards explains it better. 2: a line from a _test.go file, where assertions live. 1: any other
+    file:line output, such as a test helper's. 0.5: a log line routed through t.Log ("tlogger.go:133: INFO
+    ..." in grpc), which is noise unless there's nothing else. 0: nothing yet."""
+    if not message:
+        return 0
+    if message.startswith(("panic: ", "test timed out", "data race")):
+        return 3
+    where, _, text = message.partition(": ")
+    if _LOG_LEVEL.match(text):
+        return 0.5
+    return 2 if where.split(":", 1)[0].endswith("_test.go") else 1
 
 
 def _leaves(found):

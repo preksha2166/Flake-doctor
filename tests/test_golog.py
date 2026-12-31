@@ -259,3 +259,43 @@ def test_go_test_ids_and_reproduce_command():
     assert run_pattern("TestX/a+b(1)") == r"^TestX$/^a\+b\(1\)$"
     assert reproduce_command("example.com/shop/cart::TestTotal", count=50) == \
         "go test -race -shuffle=on -count=50 -run '^TestTotal$' example.com/shop/cart"
+
+
+# grpc-go's CI, trimmed: without -v a subtest's output sits one level deeper than its "--- FAIL" line, and the
+# parent's output (here grpc's logger, routed through t.Log) follows the subtest's block.
+GRPC = """\
+--- FAIL: Test (3.21s)
+    --- FAIL: Test/UnaryMetrics (0.04s)
+        --- FAIL: Test/UnaryMetrics/normal_mode (0.02s)
+            stubserver.go:298: Started test service backend at "127.0.0.1:39523"
+            logging.go:30: open watch 4 for type.googleapis.com/envoy.config.endpoint.v3.ClusterLoadAssignment
+            ext_proc_ext_test.go:4480: Got metric grpc.client_ext_proc.client_half_close_duration, want grpc.client_ext_proc.server_trailers_duration
+        tlogger.go:133: INFO server.go:745 [core] [Server #3123] Server created  (t=+20.579317ms)
+        tlogger.go:133: INFO server.go:887 [core] [Server #3123 ListenSocket #3124] ListenSocket deleted  (t=+37.376509ms)
+    --- PASS: Test/Other (0.01s)
+        tlogger.go:133: INFO clientconn.go:524 [core] [Channel #9] Channel created  (t=+1ms)
+    --- FAIL: Test/MethodAttributeFilter (0.06s)
+        tlogger.go:133: INFO server.go:745 [core] [Server #266] Server created  (t=+1.2ms)
+        testutils.go:818: Data point not within five seconds for metric grpc.server.call.duration
+        tlogger.go:133: INFO server.go:887 [core] [Server #266 ListenSocket #268] ListenSocket deleted  (t=+8.4ms)
+    --- FAIL: Test/UnaryRPC_ServerCallSendMsgTwice (0.01s)
+        testing.go:1867: race detected during execution of test
+FAIL
+FAIL\tgoogle.golang.org/grpc/test\t4.912s
+"""
+
+
+def test_output_is_attributed_by_indentation_and_log_lines_rank_last():
+    assert go(GRPC).failed == {
+        "google.golang.org/grpc/test::Test/UnaryMetrics/normal_mode":
+            "ext_proc_ext_test.go:4480: Got metric grpc.client_ext_proc.client_half_close_duration, "
+            "want grpc.client_ext_proc.server_trailers_duration",
+        "google.golang.org/grpc/test::Test/MethodAttributeFilter":
+            "testutils.go:818: Data point not within five seconds for metric grpc.server.call.duration",
+        "google.golang.org/grpc/test::Test/UnaryRPC_ServerCallSendMsgTwice": "data race detected",
+    }
+
+
+def test_a_log_line_is_still_better_than_no_message():
+    log = "--- FAIL: TestX (0.01s)\n    x.go:9: INFO server stopped\nFAIL\texample.com/x\t0.1s\n"
+    assert go(log).failed == {"example.com/x::TestX": "x.go:9: INFO server stopped"}
