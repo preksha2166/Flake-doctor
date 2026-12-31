@@ -1,5 +1,5 @@
 name: "flake-doctor: flaky test report"
-description: "Find flaky pytest tests in this repo's GitHub Actions history and keep a 'Flaky test report' issue up to date."
+description: "Find flaky pytest and Go tests in this repo's GitHub Actions history and keep a 'Flaky test report' issue up to date."
 author: "Chirag Patankar"
 branding:
   icon: "activity"
@@ -19,7 +19,7 @@ inputs:
     description: "Cap on workflow runs to scan."
     default: "5000"
   scan-passing:
-    description: "Also read passing job logs to catch tests retried by pytest-rerunfailures (more API calls)."
+    description: "Also read passing job logs to catch tests retried by pytest-rerunfailures or gotestsum --rerun-fails (more API calls)."
     default: "false"
   create-issue:
     description: "Create or update a 'Flaky test report' issue (needs `issues: write`)."
